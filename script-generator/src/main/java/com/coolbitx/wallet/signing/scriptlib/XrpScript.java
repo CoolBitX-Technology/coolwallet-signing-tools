@@ -30,6 +30,7 @@ public class XrpScript {
         System.out.println("XRP IOU trust set new script: \n" + getXRPTrustSetNewScript() + "\n");
         System.out.println("XRP IOU RLUSD tx script: \n" + getXRPIOURLUSDScript() + "\n");
         System.out.println("XRP IOU new tx script: \n" + getXRPIOUNewScript() + "\n");
+        System.out.println("XRP account set script: \n" + getXRPAccountSetScript() + "\n");
     }
 
     public static String getXRPScript() {
@@ -469,6 +470,61 @@ public class XrpScript {
 
     public static String XRPIOUNewScriptSignature = Strings.padStart(
         "3045022009186c9a45c9eea3b1068471b082867ec9113e4c855ea059690c60a5b18abca4022100b599ff41b122c13bd7b71eccbccf063560fe2f99493e6c9a583b296845ac8c67",
+        144, '0');
+
+    // Only supports a no-op AccountSet with an optional MemoData, used to prove account ownership.
+    // Flags and the AccountSet-specific fields (SetFlag, ClearFlag, Domain, etc.) are excluded
+    // because they change account settings, which the card cannot display to the user.
+    public static String getXRPAccountSetScript() {
+        ScriptArgumentComposer sac = new ScriptArgumentComposer();
+        ScriptData argSequence = sac.getArgument(4);
+        ScriptData argLastLedgerSequence = sac.getArgument(4);
+        ScriptData argFeeHighBytes = sac.getArgumentUnion(0, 5);
+        ScriptData argFee = sac.getArgument(7);
+        ScriptData argPublicKey = sac.getArgument(33);
+        ScriptData argAccount = sac.getArgument(20);
+        ScriptData argMemoDataLength = sac.getArgument(1); // 0 means no memo
+        ScriptData argMemoData = sac.getArgumentVariableLength(127);
+
+        String script = new ScriptAssembler().setCoinType(0x90)
+            .copyString("53545800")
+            .copyString("12") // TransactionType
+            .copyString("0003")
+            .copyString("24") // Sequence
+            .copyArgument(argSequence)
+            .copyString("201B") // LastLedgerSequence, although optional, is strongly recommended
+            .copyArgument(argLastLedgerSequence)
+            .copyString("6840") // Fee
+            // The card shows this transaction as a message, but anyone holding the signed blob can broadcast it.
+            // Fee is the only value it can spend, so its high 5 bytes must be zero, capping it at 65,535 drops.
+            // ifEqual is used because the firmware's ifRange compares bytes as signed values.
+            .ifEqual(argFeeHighBytes, "0000000000", "", ScriptAssembler.throwSEError)
+            .copyArgument(argFee)
+            .copyString("7321") // SigningPubKey
+            .copyArgument(argPublicKey)
+            .copyString("8114") // Account
+            .copyArgument(argAccount)
+            // MemoData is capped at 127 bytes: the XRPL length prefix is then the length byte itself,
+            // and setBufferInt's signed range check stays correct.
+            .ifEqual(argMemoDataLength, "00", "", new ScriptAssembler().setBufferInt(argMemoDataLength, 1, 127)
+                .copyString("F9") // Memos
+                .copyString("EA") // Memo
+                .copyString("7D") // MemoData
+                .copyArgument(argMemoDataLength)
+                .copyArgument(argMemoData)
+                .copyString("E1")
+                .copyString("F1")
+                .getScript())
+            .showMessage("XRP")
+            .showWrap("MESSAGE", "")
+            .showPressButton()
+            .setHeader(HashType.SHA512, SignType.ECDSA)
+            .getScript();
+        return script;
+    }
+
+    public static String XRPAccountSetScriptSignature = Strings.padStart(
+        "30450220294812a4ef61a83d12a8a7d2514f53419e669700905065a024068bb1757c6c1c022100f5f07635fbe1900032d720a38fe051603788020b9300d11d8e306aee5fad5cfd",
         144, '0');
 
 }
