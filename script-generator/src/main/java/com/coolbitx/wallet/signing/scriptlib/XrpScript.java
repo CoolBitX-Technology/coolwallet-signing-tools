@@ -472,7 +472,7 @@ public class XrpScript {
         "3045022009186c9a45c9eea3b1068471b082867ec9113e4c855ea059690c60a5b18abca4022100b599ff41b122c13bd7b71eccbccf063560fe2f99493e6c9a583b296845ac8c67",
         144, '0');
 
-    // Only supports a no-op AccountSet with an optional MemoData, used to prove account ownership.
+    // Only supports a no-op AccountSet with an optional memo, used to prove account ownership.
     // Flags and the AccountSet-specific fields (SetFlag, ClearFlag, Domain, etc.) are excluded
     // because they change account settings, which the card cannot display to the user.
     public static String getXRPAccountSetScript() {
@@ -483,10 +483,8 @@ public class XrpScript {
         ScriptData argFee = sac.getArgument(7);
         ScriptData argPublicKey = sac.getArgument(33);
         ScriptData argAccount = sac.getArgument(20);
-        ScriptData argMemoDataLength = sac.getArgument(1); // 0 means no memo
-        ScriptData argMemoData = sac.getArgumentVariableLength(127);
 
-        String script = new ScriptAssembler().setCoinType(0x90)
+        ScriptAssembler assembler = new ScriptAssembler().setCoinType(0x90)
             .copyString("53545800")
             .copyString("12") // TransactionType
             .copyString("0003")
@@ -503,28 +501,106 @@ public class XrpScript {
             .copyString("7321") // SigningPubKey
             .copyArgument(argPublicKey)
             .copyString("8114") // Account
-            .copyArgument(argAccount)
-            // MemoData is capped at 127 bytes: the XRPL length prefix is then the length byte itself,
-            // and setBufferInt's signed range check stays correct.
-            .ifEqual(argMemoDataLength, "00", "", new ScriptAssembler().setBufferInt(argMemoDataLength, 1, 127)
-                .copyString("F9") // Memos
-                .copyString("EA") // Memo
-                .copyString("7D") // MemoData
-                .copyArgument(argMemoDataLength)
-                .copyArgument(argMemoData)
-                .copyString("E1")
-                .copyString("F1")
-                .getScript())
-            .showMessage("XRP")
+            .copyArgument(argAccount);
+
+        copyMemo(assembler, sac);
+
+        return assembler.showMessage("XRP")
             .showWrap("MESSAGE", "")
             .showPressButton()
             .setHeader(HashType.SHA512, SignType.ECDSA)
             .getScript();
-        return script;
+    }
+
+    // MemoType and MemoFormat are capped at 127 bytes: the firmware reads and compares a 1-byte length as signed,
+    // so 128 and above would be negative.
+    private static void copyMemo(ScriptAssembler assembler, ScriptArgumentComposer sac) {
+        ScriptData argMemoTypeLength = sac.getArgument(1); // 0 means no MemoType
+        ScriptData argMemoType = sac.getArgumentVariableLength(127);
+        ScriptData argMemoFormatLength = sac.getArgument(1); // 0 means no MemoFormat
+        ScriptData argMemoFormat = sac.getArgumentVariableLength(127);
+        ScriptData argMemoDataPartsNumber = sac.getArgumentUnion(0, 1); // 0 means no memo
+
+        String memo = new ScriptAssembler()
+            .copyString("F9") // Memos
+            .copyString("EA") // Memo
+            .ifEqual(argMemoTypeLength, "00", "", new ScriptAssembler()
+                .setBufferInt(argMemoTypeLength, 1, 127)
+                .copyString("7C") // MemoType
+                .copyArgument(argMemoTypeLength)
+                .copyArgument(argMemoType)
+                .getScript())
+            .copyString("7D") // MemoData
+            .getScript()
+            + getMemoDataScript(sac)
+            + new ScriptAssembler()
+                .ifEqual(argMemoFormatLength, "00", "", new ScriptAssembler()
+                    .setBufferInt(argMemoFormatLength, 1, 127)
+                    .copyString("7E") // MemoFormat
+                    .copyArgument(argMemoFormatLength)
+                    .copyArgument(argMemoFormat)
+                    .getScript())
+                .copyString("E1")
+                .copyString("F1")
+                .getScript();
+
+        assembler.ifEqual(argMemoDataPartsNumber, "00", "", memo);
+    }
+
+    // MemoData is split into three parts. Every part before the final one is full:
+    //   memoDataPartsNumber: how many parts are used
+    //   memoDataFinalPartLength: how many bytes of the final part are used
+    // The length prefix depends on the length, and its last byte always equals memoDataFinalPartLength:
+    //   1 part:    1-192 bytes, prefix is memoDataFinalPartLength
+    //   2 parts: 193-448 bytes, prefix is C1 + memoDataFinalPartLength
+    //   3 parts: 449-704 bytes, prefix is C2 + memoDataFinalPartLength
+    // memoDataFinalPartLength takes 2 bytes because a 1-byte length is read as signed.
+    // Reading a 2-byte length needs Pro SE 336 or above: older firmware reads only its first byte.
+    private static String getMemoDataScript(ScriptArgumentComposer sac) {
+        ScriptData argMemoDataPartsNumber = sac.getArgument(1);
+        ScriptData argMemoDataFinalPartLengthByte1 = sac.getArgumentUnion(0, 1);
+        ScriptData argMemoDataFinalPartLengthByte2 = sac.getArgumentUnion(1, 1);
+        ScriptData argMemoDataFinalPartLength = sac.getArgument(2);
+        // Each part is read either in full, or only its first memoDataFinalPartLength bytes when it is the final part.
+        ScriptData argMemoDataPart1 = sac.getArgumentUnion(0, 193);
+        ScriptData argMemoDataPart1AsFinalPart = sac.getArgumentVariableLength(193);
+        ScriptData argMemoDataPart2 = sac.getArgumentUnion(0, 256);
+        ScriptData argMemoDataPart2AsFinalPart = sac.getArgumentVariableLength(256);
+        ScriptData argMemoDataPart3AsFinalPart = sac.getArgumentVariableLength(255);
+
+        String onePart = new ScriptAssembler()
+            .ifEqual(argMemoDataFinalPartLengthByte2, "00", ScriptAssembler.throwSEError, "") // 0
+            .ifRange(argMemoDataFinalPartLengthByte2, "C1", "FF", ScriptAssembler.throwSEError, "") // 193 ~ 255
+            .copyArgument(argMemoDataFinalPartLengthByte2)
+            .copyArgument(argMemoDataPart1AsFinalPart)
+            .getScript();
+        String twoParts = new ScriptAssembler()
+            .copyString("C1")
+            .copyArgument(argMemoDataFinalPartLengthByte2)
+            .copyArgument(argMemoDataPart1)
+            .copyArgument(argMemoDataPart2AsFinalPart)
+            .getScript();
+        String threeParts = new ScriptAssembler()
+            .copyString("C2")
+            .copyArgument(argMemoDataFinalPartLengthByte2)
+            .copyArgument(argMemoDataPart1)
+            .copyArgument(argMemoDataPart2)
+            .copyArgument(argMemoDataPart3AsFinalPart)
+            .getScript();
+
+        return new ScriptAssembler()
+            .ifEqual(argMemoDataFinalPartLengthByte1, "00", "", ScriptAssembler.throwSEError)
+            .setBufferIntUnsafe(argMemoDataFinalPartLength)
+            .ifEqual(argMemoDataPartsNumber, "01", onePart, new ScriptAssembler()
+                .ifEqual(argMemoDataPartsNumber, "02", twoParts, new ScriptAssembler()
+                    .ifEqual(argMemoDataPartsNumber, "03", threeParts, ScriptAssembler.throwSEError)
+                    .getScript())
+                .getScript())
+            .getScript();
     }
 
     public static String XRPAccountSetScriptSignature = Strings.padStart(
-        "30450220294812a4ef61a83d12a8a7d2514f53419e669700905065a024068bb1757c6c1c022100f5f07635fbe1900032d720a38fe051603788020b9300d11d8e306aee5fad5cfd",
+        "304502206F93DD601AF2010511168BB03275D90C7C2B4DA420D72F5186FC5DB7850C22E2022100C90783D7B031D64180AA16B50454D1E97B01EE545F043077752FFBC556BFFE64",
         144, '0');
 
 }
