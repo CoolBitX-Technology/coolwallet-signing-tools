@@ -512,12 +512,14 @@ public class XrpScript {
             .getScript();
     }
 
+    // MemoType and MemoFormat are capped at 127 bytes: the firmware reads and compares a 1-byte length as signed,
+    // so 128 and above would be negative.
     private static void copyMemo(ScriptAssembler assembler, ScriptArgumentComposer sac) {
-        ScriptData argMemoTypeLength = sac.getArgument(1); // 0 代表沒有 MemoType
+        ScriptData argMemoTypeLength = sac.getArgument(1); // 0 means no MemoType
         ScriptData argMemoType = sac.getArgumentVariableLength(127);
-        ScriptData argMemoFormatLength = sac.getArgument(1); // 0 代表沒有 MemoFormat
+        ScriptData argMemoFormatLength = sac.getArgument(1); // 0 means no MemoFormat
         ScriptData argMemoFormat = sac.getArgumentVariableLength(127);
-        ScriptData argMemoDataPartsNumber = sac.getArgumentUnion(0, 1); // 0 代表沒有 memo
+        ScriptData argMemoDataPartsNumber = sac.getArgumentUnion(0, 1); // 0 means no memo
 
         String memo = new ScriptAssembler()
             .copyString("F9") // Memos
@@ -545,19 +547,21 @@ public class XrpScript {
         assembler.ifEqual(argMemoDataPartsNumber, "00", "", memo);
     }
 
-    // MemoData 分成三段，前面的段都裝滿，只有最後一段可以不滿：
-    //   memoDataPartsNumber：用到幾段
-    //   memoDataFinalPartLength：最後一段用了幾個 bytes
-    // 長度前綴會隨長度改變，它的最後一個 byte 剛好等於 memoDataFinalPartLength：
-    //   用到 1 段：  1-192 bytes，前綴是 memoDataFinalPartLength
-    //   用到 2 段：193-448 bytes，前綴是 C1 + memoDataFinalPartLength
-    //   用到 3 段：449-704 bytes，前綴是 C2 + memoDataFinalPartLength
+    // MemoData is split into three parts. Every part before the final one is full:
+    //   memoDataPartsNumber: how many parts are used
+    //   memoDataFinalPartLength: how many bytes of the final part are used
+    // The length prefix depends on the length, and its last byte always equals memoDataFinalPartLength:
+    //   1 part:    1-192 bytes, prefix is memoDataFinalPartLength
+    //   2 parts: 193-448 bytes, prefix is C1 + memoDataFinalPartLength
+    //   3 parts: 449-704 bytes, prefix is C2 + memoDataFinalPartLength
+    // memoDataFinalPartLength takes 2 bytes because a 1-byte length is read as signed.
+    // Reading a 2-byte length needs Pro SE 336 or above: older firmware reads only its first byte.
     private static String getMemoDataScript(ScriptArgumentComposer sac) {
         ScriptData argMemoDataPartsNumber = sac.getArgument(1);
         ScriptData argMemoDataFinalPartLengthByte1 = sac.getArgumentUnion(0, 1);
         ScriptData argMemoDataFinalPartLengthByte2 = sac.getArgumentUnion(1, 1);
         ScriptData argMemoDataFinalPartLength = sac.getArgument(2);
-        // 每一段有兩種取法：裝滿時取整段，當最後一段時只取前 memoDataFinalPartLength 個 bytes。
+        // Each part is read either in full, or only its first memoDataFinalPartLength bytes when it is the final part.
         ScriptData argMemoDataPart1 = sac.getArgumentUnion(0, 193);
         ScriptData argMemoDataPart1AsFinalPart = sac.getArgumentVariableLength(193);
         ScriptData argMemoDataPart2 = sac.getArgumentUnion(0, 256);
